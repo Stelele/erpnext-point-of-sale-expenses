@@ -208,6 +208,11 @@ REPRINT_BANNER = (
 )
 
 
+def _escape_like(value):
+	"""Escape LIKE wildcards so a search term matches literally."""
+	return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _payload_dict(raw):
 	if isinstance(raw, str):
 		try:
@@ -224,16 +229,15 @@ def _held_entry_rows(search_term=None, limit=50, *, date=None, from_time=None, t
 	if not frappe.db.exists("DocType", "POS Outbox Entry"):
 		return []
 
-	filters = {"status": "held"}
+	filters = {"status": "held", "user": frappe.session.user}
 	if search_term:
-		filters["till_receipt_no"] = ["like", f"{search_term}%"]
+		filters["till_receipt_no"] = ["like", f"{_escape_like(search_term)}%"]
 
 	entries = frappe.get_all(
 		"POS Outbox Entry",
 		filters=filters,
 		fields=["name", "till_receipt_no", "sale_time", "user", "pos_profile", "payload"],
 		order_by="sale_time desc",
-		limit=limit,
 	)
 
 	from_time_value = get_time(from_time) if from_time else None
@@ -286,7 +290,7 @@ def _held_entry_rows(search_term=None, limit=50, *, date=None, from_time=None, t
 				"is_held": 1,
 			}
 		)
-	return rows
+	return rows[:limit]
 
 
 @frappe.whitelist()
@@ -317,12 +321,13 @@ def get_pos_invoices_for_reprint(
 
 	or_filters = None
 	if search_term:
+		escaped_search_term = _escape_like(search_term)
 		or_filters = {
-			"name": ["like", f"%{search_term}%"],
-			"customer_name": ["like", f"%{search_term}%"],
+			"name": ["like", f"%{escaped_search_term}%"],
+			"customer_name": ["like", f"%{escaped_search_term}%"],
 		}
 		if has_till_receipt_no:
-			or_filters["till_receipt_no"] = ["like", f"{search_term}%"]
+			or_filters["till_receipt_no"] = ["like", f"{escaped_search_term}%"]
 
 	fields = [
 		"name",
@@ -540,7 +545,7 @@ def _cache_reprint_html(invoice_name, selection_key, html):
 def get_partial_print_url(invoice_name: str, selected_items: str):
 	try:
 		selected_items = json.loads(selected_items)
-	except (TypeError, ValueError):
+	except TypeError, ValueError:
 		selected_items = None
 	if not isinstance(selected_items, list) or not selected_items:
 		frappe.throw(_("At least one item must be selected."))

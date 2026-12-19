@@ -275,8 +275,8 @@ frappe.provide("erpnext.PointOfSale");
 							this._reprint_dialog.$wrapper
 								.find(".reprint-invoice-list")
 								.on("click", ".reprint-invoice-row", function () {
-									var $row = $(this);
-									var invoice_name = $row.attr("data-invoice");
+									const $row = $(this);
+									const invoice_name = $row.attr("data-invoice");
 									if ($row.attr("data-held") === "1") {
 										frappe.msgprint(
 											__(
@@ -760,7 +760,16 @@ frappe.provide("erpnext.PointOfSale");
 												__("Please enable pop-ups for printing.")
 											);
 										}
+									} else {
+										frappe.msgprint(
+											__("Could not prepare the print. Please try again.")
+										);
 									}
+								},
+								error: function () {
+									frappe.msgprint(
+										__("Could not prepare the print. Please try again.")
+									);
 								},
 							});
 						}
@@ -801,7 +810,16 @@ frappe.provide("erpnext.PointOfSale");
 												__("Please enable pop-ups for printing.")
 											);
 										}
+									} else {
+										frappe.msgprint(
+											__("Could not prepare the print. Please try again.")
+										);
 									}
+								},
+								error: function () {
+									frappe.msgprint(
+										__("Could not prepare the print. Please try again.")
+									);
 								},
 							});
 						}

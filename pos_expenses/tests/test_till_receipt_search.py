@@ -77,7 +77,7 @@ class PosExpensesTillReceiptSearchTest(POSSessionFixtureBed):
 				"device": device.name,
 				"seq": 1,
 				"till_receipt_no": receipt,
-				"user": self.cashier,
+				"user": frappe.session.user,
 				"pos_profile": self.profile.name,
 				"schema_version": 1,
 				"payload_hash": "test-hash",
