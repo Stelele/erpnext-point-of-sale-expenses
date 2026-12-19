@@ -9,6 +9,10 @@ frappe.provide("erpnext.PointOfSale");
 	const RETRY_COOLDOWN_SECONDS = 5;
 	// a submit that never settles must not block the till for good
 	const MAX_IN_FLIGHT_SECONDS = 120;
+
+	function show_print_error() {
+		frappe.msgprint(__("Could not prepare the print. Please try again."));
+	}
 	const COOLDOWN_CLASS = "pos-submit-cooldown";
 	const pos_submit_state = {
 		in_flight_since: 0,
@@ -761,16 +765,10 @@ frappe.provide("erpnext.PointOfSale");
 											);
 										}
 									} else {
-										frappe.msgprint(
-											__("Could not prepare the print. Please try again.")
-										);
+										show_print_error();
 									}
 								},
-								error: function () {
-									frappe.msgprint(
-										__("Could not prepare the print. Please try again.")
-									);
-								},
+								error: show_print_error,
 							});
 						}
 
@@ -811,16 +809,10 @@ frappe.provide("erpnext.PointOfSale");
 											);
 										}
 									} else {
-										frappe.msgprint(
-											__("Could not prepare the print. Please try again.")
-										);
+										show_print_error();
 									}
 								},
-								error: function () {
-									frappe.msgprint(
-										__("Could not prepare the print. Please try again.")
-									);
-								},
+								error: show_print_error,
 							});
 						}
 					};
