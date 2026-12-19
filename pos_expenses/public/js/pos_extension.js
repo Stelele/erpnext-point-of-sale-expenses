@@ -275,11 +275,20 @@ frappe.provide("erpnext.PointOfSale");
 							this._reprint_dialog.$wrapper
 								.find(".reprint-invoice-list")
 								.on("click", ".reprint-invoice-row", function () {
-									var invoice_name = $(this).attr("data-invoice");
+									const $row = $(this);
+									const invoice_name = $row.attr("data-invoice");
+									if ($row.attr("data-held") === "1") {
+										frappe.msgprint(
+											__(
+												"This sale is held on the server — the owner must release it from the dashboard first."
+											)
+										);
+										return;
+									}
 									me._reprint_dialog.$wrapper
 										.find(".reprint-invoice-row")
 										.css("background", "");
-									$(this).css("background", "var(--bg-light-gray)");
+									$row.css("background", "var(--bg-light-gray)");
 									me._load_invoice_detail(invoice_name);
 								});
 						}
@@ -490,6 +499,8 @@ frappe.provide("erpnext.PointOfSale");
 							return (
 								'<div class="reprint-invoice-row" data-invoice="' +
 								frappe.utils.escape_html(invoice.name) +
+								'" data-held="' +
+								(invoice.is_held ? "1" : "0") +
 								'"' +
 								' style="display: flex; justify-content: space-between; align-items: center; padding: 10px 8px; border-bottom: 1px solid var(--border-color); cursor: pointer; border-radius: 4px;">' +
 								'<div style="flex: 1; min-width: 0;">' +
@@ -732,14 +743,35 @@ frappe.provide("erpnext.PointOfSale");
 							// print settings are resolved on the server from the
 							// invoice's own POS Profile (_resolve_print_settings), the
 							// same chain "Print Selected Items" uses — the cashier's
-							// current till may be a different profile.
-							frappe.utils.print(
-								"POS Invoice",
-								data.name,
-								data.print_format || "Standard",
-								data.print_letter_head,
-								data.language || frappe.boot.lang
-							);
+							// current till may be a different profile. The server
+							// renders the REPRINT banner and logs the reprint.
+							frappe.call({
+								method: "pos_expenses.api.get_full_print_url",
+								args: { invoice_name: data.name },
+								freeze: true,
+								freeze_message: __("Preparing print..."),
+								callback: function (r) {
+									if (r.message && r.message.url) {
+										var w = window.open(
+											frappe.urllib.get_full_url(r.message.url)
+										);
+										if (!w) {
+											frappe.msgprint(
+												__("Please enable pop-ups for printing.")
+											);
+										}
+									} else {
+										frappe.msgprint(
+											__("Could not prepare the print. Please try again.")
+										);
+									}
+								},
+								error: function () {
+									frappe.msgprint(
+										__("Could not prepare the print. Please try again.")
+									);
+								},
+							});
 						}
 
 						_print_selected_items(data) {
@@ -778,7 +810,16 @@ frappe.provide("erpnext.PointOfSale");
 												__("Please enable pop-ups for printing.")
 											);
 										}
+									} else {
+										frappe.msgprint(
+											__("Could not prepare the print. Please try again.")
+										);
 									}
+								},
+								error: function () {
+									frappe.msgprint(
+										__("Could not prepare the print. Please try again.")
+									);
 								},
 							});
 						}
