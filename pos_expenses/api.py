@@ -3,7 +3,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, today
+from frappe.utils import cint, flt, get_datetime, get_time, today
 
 
 @frappe.whitelist()
@@ -200,6 +200,99 @@ def _bounded_limit(limit: int, default: int = 50) -> int:
 	return max(1, min(value, 500))
 
 
+HELD_ENTRY_STATUS = "Held (owner must release)"
+REPRINT_BANNER = (
+	'<div class="reprint-banner" style="text-align:center;font-weight:700;'
+	"font-size:18px;letter-spacing:4px;border:2px solid #000;padding:4px;"
+	'margin:0 0 8px 0;">REPRINT</div>'
+)
+
+
+def _escape_like(value):
+	"""Escape LIKE wildcards so a search term matches literally."""
+	return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _payload_dict(raw):
+	if isinstance(raw, str):
+		try:
+			return frappe.parse_json(raw) or {}
+		except Exception:
+			return {}
+	return raw if isinstance(raw, dict) else {}
+
+
+def _held_entry_rows(search_term=None, limit=50, *, date=None, from_time=None, to_time=None):
+	"""Held POS Outbox Entries matching the till receipt prefix, as list rows."""
+	if "pos_outbox" not in frappe.get_installed_apps():
+		return []
+	if not frappe.db.exists("DocType", "POS Outbox Entry"):
+		return []
+
+	filters = {"status": "held", "user": frappe.session.user}
+	if search_term:
+		filters["till_receipt_no"] = ["like", f"{_escape_like(search_term)}%"]
+
+	entries = frappe.get_all(
+		"POS Outbox Entry",
+		filters=filters,
+		fields=["name", "till_receipt_no", "sale_time", "user", "pos_profile", "payload"],
+		order_by="sale_time desc",
+	)
+
+	from_time_value = get_time(from_time) if from_time else None
+	to_time_value = get_time(to_time) if to_time else None
+	rows = []
+	for entry in entries:
+		sale_time = get_datetime(entry.sale_time) if entry.sale_time else None
+		if date and (not sale_time or sale_time.date().isoformat() != str(date)):
+			continue
+		if from_time_value and (not sale_time or sale_time.time() < from_time_value):
+			continue
+		if to_time_value and (not sale_time or sale_time.time() > to_time_value):
+			continue
+
+		payload = _payload_dict(entry.payload)
+		items = payload.get("items") or []
+		payments = payload.get("payments") or []
+		total = payload.get("grand_total")
+		if total in (None, ""):
+			if payments:
+				total = sum(flt(row.get("amount")) for row in payments)
+			else:
+				total = sum(flt(item.get("qty")) * flt(item.get("rate")) for item in items)
+
+		customer = payload.get("customer")
+		customer_name = payload.get("customer_name") or (
+			frappe.db.get_value("Customer", customer, "customer_name") if customer else None
+		)
+		currency = payload.get("currency")
+		if not currency and entry.pos_profile:
+			company = frappe.db.get_value("POS Profile", entry.pos_profile, "company")
+			if company:
+				currency = frappe.db.get_value("Company", company, "default_currency")
+
+		rows.append(
+			{
+				"name": entry.name,
+				"customer": customer,
+				"customer_name": customer_name or entry.till_receipt_no or "",
+				"status": HELD_ENTRY_STATUS,
+				"grand_total": flt(total),
+				"currency": currency or "",
+				"posting_date": sale_time.date().isoformat() if sale_time else None,
+				"posting_time": sale_time.strftime("%H:%M:%S") if sale_time else None,
+				"paid_amount": flt(total),
+				"total_qty": sum(flt(item.get("qty")) for item in items),
+				"owner": entry.user,
+				"till_receipt_no": entry.till_receipt_no,
+				"pos_outbox_entry": entry.name,
+				"is_held": 1,
+			}
+		)
+	return rows[:limit]
+
+
 @frappe.whitelist()
 def get_pos_invoices_for_reprint(
 	date: str | None = None,
@@ -224,33 +317,56 @@ def get_pos_invoices_for_reprint(
 	elif to_time:
 		filters["posting_time"] = ["<=", to_time]
 
+	has_till_receipt_no = frappe.get_meta("POS Invoice").has_field("till_receipt_no")
+
 	or_filters = None
 	if search_term:
+		escaped_search_term = _escape_like(search_term)
 		or_filters = {
-			"name": ["like", f"%{search_term}%"],
-			"customer_name": ["like", f"%{search_term}%"],
+			"name": ["like", f"%{escaped_search_term}%"],
+			"customer_name": ["like", f"%{escaped_search_term}%"],
 		}
+		if has_till_receipt_no:
+			or_filters["till_receipt_no"] = ["like", f"{escaped_search_term}%"]
 
-	return frappe.get_all(
+	fields = [
+		"name",
+		"customer",
+		"customer_name",
+		"status",
+		"grand_total",
+		"currency",
+		"posting_date",
+		"posting_time",
+		"paid_amount",
+		"total_qty",
+		"owner",
+	]
+	if has_till_receipt_no:
+		fields.append("till_receipt_no")
+
+	limit = _bounded_limit(limit)
+	invoices = frappe.get_all(
 		"POS Invoice",
 		filters=filters,
 		or_filters=or_filters,
-		fields=[
-			"name",
-			"customer",
-			"customer_name",
-			"status",
-			"grand_total",
-			"currency",
-			"posting_date",
-			"posting_time",
-			"paid_amount",
-			"total_qty",
-			"owner",
-		],
+		fields=fields,
 		order_by="posting_date desc, posting_time desc",
-		limit=_bounded_limit(limit),
+		limit=limit,
 	)
+
+	if has_till_receipt_no:
+		invoices.extend(
+			_held_entry_rows(
+				search_term=search_term,
+				limit=limit,
+				date=date,
+				from_time=from_time,
+				to_time=to_time,
+			)
+		)
+
+	return invoices
 
 
 def _usable_print_format(name):
@@ -362,11 +478,74 @@ def get_invoice_detail_for_reprint(invoice_name: str):
 	}
 
 
+def _inject_reprint_banner(html):
+	html = html or ""
+	lowered = html.lower()
+	body_start = lowered.find("<body")
+	if body_start != -1:
+		body_end = html.find(">", body_start)
+		if body_end != -1:
+			return html[: body_end + 1] + REPRINT_BANNER + html[body_end + 1 :]
+	return REPRINT_BANNER + html
+
+
+def _log_reprint(invoice_name, doc=None):
+	# Unpersisted/stand-in docs (unit fixtures without a name) are not logged.
+	if doc is not None and not getattr(doc, "name", None):
+		return
+	if not frappe.db.exists("POS Invoice", invoice_name):
+		return
+	frappe.get_doc(
+		{
+			"doctype": "Comment",
+			"comment_type": "Info",
+			"reference_doctype": "POS Invoice",
+			"reference_name": invoice_name,
+			"content": f"Reprinted by {frappe.session.user}",
+		}
+	).insert(ignore_permissions=True)
+
+
+def _render_reprint_html(doc, invoice_name, print_format, letter_head):
+	previous_reprint = frappe.local.form_dict.get("reprint")
+	frappe.local.form_dict["reprint"] = 1
+	doc.reprint = 1
+	try:
+		html = frappe.utils.print_utils.get_print(
+			doctype="POS Invoice",
+			name=invoice_name,
+			print_format=print_format,
+			doc=doc,
+			as_pdf=False,
+			no_letterhead=0 if letter_head else 1,
+			letterhead=letter_head,
+		)
+	finally:
+		if previous_reprint is None:
+			frappe.local.form_dict.pop("reprint", None)
+		else:
+			frappe.local.form_dict["reprint"] = previous_reprint
+	return _inject_reprint_banner(html)
+
+
+def _cache_reprint_html(invoice_name, selection_key, html):
+	# Bind the cache entry to the requesting user: keys are predictable
+	# (hash of invoice + selected rows), so possession of a key must not
+	# let another user read someone else's cached receipt.
+	key = hashlib.sha256((invoice_name + selection_key + frappe.session.user).encode()).hexdigest()
+	frappe.cache().set_value(
+		f"reprint_parts:{key}",
+		{"user": frappe.session.user, "html": html},
+		expires_in_sec=600,
+	)
+	return key
+
+
 @frappe.whitelist()
 def get_partial_print_url(invoice_name: str, selected_items: str):
 	try:
 		selected_items = json.loads(selected_items)
-	except (TypeError, ValueError):
+	except TypeError, ValueError:
 		selected_items = None
 	if not isinstance(selected_items, list) or not selected_items:
 		frappe.throw(_("At least one item must be selected."))
@@ -382,28 +561,27 @@ def get_partial_print_url(invoice_name: str, selected_items: str):
 
 	print_format, letter_head = _resolve_print_settings(doc)
 
-	html = frappe.utils.print_utils.get_print(
-		doctype="POS Invoice",
-		name=invoice_name,
-		print_format=print_format,
-		doc=doc,
-		as_pdf=False,
-		no_letterhead=0 if letter_head else 1,
-		letterhead=letter_head,
-	)
+	html = _render_reprint_html(doc, invoice_name, print_format, letter_head)
+	_log_reprint(invoice_name, doc)
 
-	# Bind the cache entry to the requesting user: keys are predictable
-	# (md5 of invoice + selected rows), so possession of a key must not
-	# let another user read someone else's cached receipt. Sort the items
-	# first so equivalent selections hash to one entry.
+	# Sort the items first so equivalent selections hash to one entry.
 	selected_items = sorted(selected_items)
-	key = hashlib.sha256((invoice_name + str(selected_items) + frappe.session.user).encode()).hexdigest()
-	frappe.cache().set_value(
-		f"reprint_parts:{key}",
-		{"user": frappe.session.user, "html": html},
-		expires_in_sec=600,
-	)
+	key = _cache_reprint_html(invoice_name, str(selected_items), html)
 
+	return {"url": f"/api/method/pos_expenses.api.show_partial_print?key={key}"}
+
+
+@frappe.whitelist()
+def get_full_print_url(invoice_name: str):
+	"""Render a full reprint and log it; returns a cache URL that auto-prints."""
+	doc = frappe.get_doc("POS Invoice", invoice_name)
+	frappe.has_permission("POS Invoice", "read", doc, throw=True)
+
+	print_format, letter_head = _resolve_print_settings(doc)
+	html = _render_reprint_html(doc, invoice_name, print_format, letter_head)
+	_log_reprint(invoice_name, doc)
+
+	key = _cache_reprint_html(invoice_name, "full", html)
 	return {"url": f"/api/method/pos_expenses.api.show_partial_print?key={key}"}
 
 
